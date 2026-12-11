@@ -23,6 +23,8 @@ internal class NemligNextDeliveryScraper : IResponseScraper
     private readonly DeliveryRenderer _deliveryRenderer;
 
     private int? _latestOrderId;
+    private Deliverytime _plannedInterval;
+    private Deliverytime _liveEtaInterval;
     private readonly IHassMqttEntity _nextDeliveryTime;
     private readonly IHassMqttEntity _nextDeliveryContents;
     private readonly IHassMqttEntity _nextDeliveryBoxes;
@@ -160,6 +162,8 @@ internal class NemligNextDeliveryScraper : IResponseScraper
     private void Clear()
     {
         _latestOrderId = null;
+        _plannedInterval = null;
+        _liveEtaInterval = null;
         _nextDeliveryTime.SetValue(HassTopicKind.State, MqttValue.Null);
         _nextDeliveryTime.GetAttributesSender().Clear();
         _nextDeliveryContents.SetValue(HassTopicKind.State, "");
@@ -186,11 +190,14 @@ internal class NemligNextDeliveryScraper : IResponseScraper
             _nextDeliveryBoxes.SetValue(HassTopicKind.State, orderDetails.NumberOfPacks);
 
             _latestOrderId = order.Id;
+            _liveEtaInterval = null;
         }
 
         _nextDeliveryTime.SetValue(HassTopicKind.State, order.DeliveryTime.Start);
         _nextDeliveryTime.SetAttribute("start", order.DeliveryTime.Start);
         _nextDeliveryTime.SetAttribute("end", order.DeliveryTime.End);
+        _plannedInterval = order.DeliveryTime;
+        UpdateCalendarWindow();
         _nextDeliveryEditDeadline.SetValue(HassTopicKind.State, order.DeliveryDeadlineDateTimeOffset);
         _nextDeliveryEditDeadlinePassed.SetValue(HassTopicKind.State, order.IsDeadlinePassed ? "on" : "off");
         _nextDeliveryState.SetValue(HassTopicKind.State, GetDeliveryState(order).ToString());
@@ -233,6 +240,8 @@ internal class NemligNextDeliveryScraper : IResponseScraper
         {
             etaAttributes.SetAttribute("range_start", deliverySpot.DeliveryInterval.Start);
             etaAttributes.SetAttribute("range_end", deliverySpot.DeliveryInterval.End);
+            _liveEtaInterval = deliverySpot.DeliveryInterval;
+            UpdateCalendarWindow();
             double rangeMinutes = (deliverySpot.DeliveryInterval.End - deliverySpot.DeliveryInterval.Start).TotalMinutes;
             _nextDeliveryEtaRangeMinutes.SetValue(HassTopicKind.State, rangeMinutes);
             return;
@@ -241,6 +250,22 @@ internal class NemligNextDeliveryScraper : IResponseScraper
         etaAttributes.RemoveAttribute("range_start");
         etaAttributes.RemoveAttribute("range_end");
         _nextDeliveryEtaRangeMinutes.SetValue(HassTopicKind.State, MqttValue.Null);
+    }
+
+    /// <summary>
+    /// Publishes the best known delivery window on the next delivery sensor: the narrow live ETA range when
+    /// Nemlig has provided one for this order, otherwise the planned delivery window. Unlike the ETA sensor,
+    /// these attributes are not cleared while the delivery is in flight or once it is completed, which makes
+    /// them suitable as a calendar event source.
+    /// </summary>
+    private void UpdateCalendarWindow()
+    {
+        Deliverytime window = _liveEtaInterval ?? _plannedInterval;
+        if (window is null)
+            return;
+
+        _nextDeliveryTime.SetAttribute("calendar_start", window.Start);
+        _nextDeliveryTime.SetAttribute("calendar_end", window.End);
     }
 
     private static bool IsDeliveryInProgress(DeliverySpotState state)
